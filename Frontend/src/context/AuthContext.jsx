@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useRef } from 'react';
 import { authService } from '../api/auth.service';
 import { storageService } from '../core/StorageService';
 import { UserModel } from '../models/User.model';
@@ -12,9 +12,15 @@ export const AuthProvider = ({ children }) => {
   });
   const [token, setToken] = useState(() => storageService.get('access_token'));
   const [loading, setLoading] = useState(false);
+  // Guard so initAuth only ever runs once per mount
+  const initialized = useRef(false);
 
-  // Initialize auth state from storage / silent refresh
+  // Initialize auth state from storage only — no silent refresh on load
+  // (avoids the 401 → logout event → re-render → 401 infinite loop in production)
   const initAuth = useCallback(async () => {
+    if (initialized.current) return;
+    initialized.current = true;
+
     try {
       const storedToken = storageService.get('access_token');
       const storedUser = storageService.get('current_user');
@@ -22,20 +28,9 @@ export const AuthProvider = ({ children }) => {
       if (storedToken && storedUser) {
         setToken(storedToken);
         setUser(new UserModel(storedUser));
-        return;
       }
-
-      // If no stored token and not in mock mode, attempt silent refresh
-      if (!storedToken && import.meta.env.VITE_ENABLE_MOCK_FALLBACK !== 'true') {
-        try {
-          const res = await authService.getCurrentUser();
-          if (res?.data) {
-            setUser(new UserModel(res.data));
-          }
-        } catch {
-          // No active session
-        }
-      }
+      // Do NOT attempt silent refresh on init — it causes an infinite loop
+      // when there is no valid session (401 → hms_auth_logout → re-render → repeat)
     } catch (err) {
       console.error('[AuthContext] Init error:', err);
     }
@@ -138,11 +133,15 @@ export const AuthProvider = ({ children }) => {
     return userModel;
   };
 
+  const isAuthenticated = Boolean(
+    user && (typeof user.isActive === 'function' ? user.isActive() : user.status === 'active')
+  );
+
   const value = {
     user,
     token,
     loading,
-    isAuthenticated: Boolean(user && user.isActive ? user.isActive() : (user && user.status === 'active')),
+    isAuthenticated,
     login,
     register,
     logout,
